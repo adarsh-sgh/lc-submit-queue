@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Submit Queue for LeetCode",
   "version": "1.0.0",
+  "minimum_chrome_version": "116",
   "description": "Hit Submit too fast? Queues the throttled submission and resends it automatically when the cooldown ends.",
   "homepage_url": "https://github.com/adarsh-sgh/lc-submit-queue",
   "icons": {

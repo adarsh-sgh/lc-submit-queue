@@ -13,7 +13,7 @@ A small panel in the bottom-right shows what's queued and a live countdown, with
 
 - Content script runs in the page (MAIN world) and wraps `fetch` for `POST /problems/<slug>/submit/` only. Everything else passes through untouched
 - On a throttle (HTTP 429 or a "too soon" error) the original request is held and replayed as-is. LeetCode allows one submit per clock-aligned 10s window and throttled tries don't count. The extension learns where the window boundary falls from the 429s and 200s it already sees (polling every 1s only the first time) and keeps it in `localStorage` (`lcsq.window`). After that a throttled submit is retried once, right as the next window opens. It gives up after 3 minutes
-- Nothing persists across reloads; the page warns before leaving with a pending submission
+- Queued submissions don't persist across reloads; the page warns before leaving with a pending submission
 - No permissions, nothing collected or sent anywhere besides LeetCode itself
 
 Unofficial, not affiliated with LeetCode.

@@ -11,6 +11,8 @@
   const MIN_W = 150; // keep bracket at least this wide for latency jitter
   const KEY = "lcsq.window";
   const MAX_AGE = 3 * 60 * 1000;
+  const MAX_ATTEMPTS = 15; // ~1 learning cycle; more means it's not LC's 10s window
+  const TIMEOUT = 60000;
   const LANGS = {
     cpp: "C++", java: "Java", python: "Python", python3: "Python3", c: "C",
     csharp: "C#", javascript: "JavaScript", typescript: "TypeScript", php: "PHP",
@@ -30,7 +32,7 @@
   let win = null;
   try {
     const v = JSON.parse(localStorage.getItem(KEY));
-    if (v) win = { lo: v.lo, w: Math.max(mod(v.hi - v.lo), MIN_W) };
+    if (Number.isFinite(v?.lo) && Number.isFinite(v?.hi)) win = { lo: mod(v.lo), w: Math.max(mod(v.hi - v.lo), MIN_W) };
   } catch {}
   let lastFail = 0, lastOk = 0;
   let rtt = 400; // running avg of submit round trip
@@ -58,7 +60,8 @@
 
   // keep the part of the bracket inside (or outside) arc (lo, lo + w]
   function clip(lo, w, inside) {
-    if (!win) return void (inside && ((win = { lo: mod(lo), w }), save()));
+    if (!win && !inside) return;
+    if (!win) win = { lo: mod(lo), w };
     const d = mod(lo - win.lo);
     let a = 0, b = win.w, hit = false;
     for (const s of [d, d - WINDOW]) {
@@ -76,22 +79,29 @@
 
   const cycle = (t) => t - mod(t - win.lo); // latest bracket start <= t
 
-  // next try after t: a probe inside the bracket (narrows it) early enough that
-  // its 429 returns before the sure try just past the bracket end
+  // probe inside the bracket (narrows it), early enough that its 429
+  // returns before the sure try just past the bracket end
+  const probeAt = () => Math.min(win.w / 2, win.w - rtt - LEAD);
+
   function nextTry(t) {
     if (!win) return { at: t + POLL };
     let c = cycle(t);
     if (lastOk >= c) c += WINDOW; // this window already used
-    for (; ; c += WINDOW) {
-      const probe = Math.min(win.w / 2, win.w - rtt - LEAD);
+    for (let i = 0; i < 3; i++, c += WINDOW) {
+      const probe = probeAt();
       if (probe > LEAD && c + probe > t) return { at: c + probe };
       const end = c + win.w + LEAD;
       if (end > t - 1500) return { at: Math.max(end, t), last: true }; // just missed: already open
     }
+    return { at: t + POLL };
   }
 
   // first try in the window after the one containing t
-  const nextSlot = (t) => (win ? cycle(t) + WINDOW + LEAD : t + POLL);
+  function nextSlot(t) {
+    if (!win) return t + POLL;
+    const c = cycle(t) + WINDOW, probe = probeAt();
+    return c + (probe > LEAD ? probe : win.w + LEAD);
+  }
 
   function sleepUntilNext() {
     clearTimeout(timer);
@@ -113,7 +123,7 @@
   }
 
   function plan(item, hint) {
-    const n = hint > 0 ? { at: Date.now() + hint + 400 } : nextTry(Date.now());
+    const n = hint > 0 ? { at: Date.now() + Math.min(Math.max(hint, 1000), MAX_AGE) } : nextTry(Date.now());
     item.final = !!n.last;
     setWait(item, n.at - Date.now());
   }
@@ -179,7 +189,8 @@
     let res;
     const t = Date.now();
     try {
-      res = await nativeFetch(item.req.clone());
+      const sig = [item.req.signal, AbortSignal.timeout(TIMEOUT)];
+      res = await nativeFetch(item.req.clone(), { signal: AbortSignal.any(sig) });
       timed(t);
     } catch (e) {
       if (item.state !== "sending") return sleepUntilNext(); // cancelled meanwhile
@@ -192,6 +203,7 @@
     }
     if (item.state !== "sending") return sleepUntilNext();
     const wait = await throttleWait(res);
+    if (item.state !== "sending") return sleepUntilNext();
     if (wait < 0) {
       if (res.ok) learn(t, true);
       return settle(item, res, res.ok ? "sent" : "error");
@@ -204,7 +216,18 @@
       save();
     }
     item.last = res;
-    if (Date.now() - item.createdAt > MAX_AGE) return settle(item, res, "error");
+    // newer code for this problem queued meanwhile: hand our callers to it
+    const newer = queue.find((q) => q !== item && q.slug === item.slug && q.state === "queued");
+    if (newer) {
+      newer.waiters.unshift(...item.waiters);
+      item.waiters = [];
+      item.state = "leaving";
+      queue.splice(queue.indexOf(item), 1);
+      reschedule();
+      render();
+      return sleepUntilNext();
+    }
+    if (item.attempts >= MAX_ATTEMPTS || Date.now() - item.createdAt > MAX_AGE) return settle(item, res, "error");
     plan(item, wait);
     item.state = "queued";
     reschedule();
@@ -224,7 +247,8 @@
     return { title, lang: LANGS[lang] || lang };
   }
 
-  function enqueue(req, body, slug, firstRes, wait) {
+  // sentAt: when firstRes's request went out
+  function enqueue(req, body, slug, firstRes, wait, sentAt = Date.now()) {
     return new Promise((resolve, reject) => {
       const waiter = { resolve, reject };
       // finished rows for this problem are stale now
@@ -233,7 +257,8 @@
       let item = queue.find((q) => q.slug === slug && q.state === "queued");
       const replaced = !!item;
       if (item) {
-        Object.assign(item, { req, at: Date.now(), updatedAt: Date.now() }, meta(body, slug));
+        // older request whose 429 arrived late must not overwrite newer code
+        if (item.at <= sentAt) Object.assign(item, { req, at: Date.now(), updatedAt: Date.now() }, meta(body, slug));
         item.waiters.push(waiter);
       } else {
         item = {
@@ -241,8 +266,12 @@
           last: firstRes, state: "queued", waiters: [waiter], ...meta(body, slug),
         };
         if (firstRes) plan(item, wait);
-        else setWait(item, 0);
-        queue.push(item);
+        else setWait(item, inflight ? nextSlot(Date.now()) - Date.now() : 0); // let the in-flight one finish first
+        // keep click order: a direct send only happens with nothing queued,
+        // so anything queued now arrived after it
+        const i = firstRes ? queue.findIndex((q) => q.state === "queued") : -1;
+        if (i < 0) queue.push(item);
+        else queue.splice(i, 0, item);
       }
       req.signal?.addEventListener("abort", () => {
         if (!item.waiters.includes(waiter)) return;
@@ -271,8 +300,8 @@
     if (inflight || queue.some(active)) return enqueue(req, body, m[1], null, 0);
     inflight++;
     let res, wait;
+    const t = Date.now();
     try {
-      const t = Date.now();
       res = await nativeFetch(req.clone());
       timed(t);
       wait = await throttleWait(res);
@@ -281,7 +310,7 @@
       inflight--;
     }
     if (wait < 0) return res;
-    return enqueue(req, body, m[1], res, wait);
+    return enqueue(req, body, m[1], res, wait, t);
   };
 
   // ---- actions ----

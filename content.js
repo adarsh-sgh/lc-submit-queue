@@ -118,6 +118,7 @@
     if (res.status !== 429 && !(THROTTLE_RE.test(text) && !/"submission_id"/.test(text))) return -1;
     const ra = Number(res.headers.get("retry-after"));
     if (ra > 0) return ra * 1000;
+    if (/html/i.test(res.headers.get("content-type") || "")) return 0; // CSS durations aren't hints
     const m = text.match(/(\d+(?:\.\d+)?)\s*(?:s\b|sec|second)/i);
     return m ? Number(m[1]) * 1000 : 0;
   }

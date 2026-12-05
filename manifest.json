@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Submit Queue for LeetCode",
+  "version": "1.0.0",
+  "description": "Hit Submit too fast? Queues the throttled submission and resends it automatically when the cooldown ends.",
+  "homepage_url": "https://github.com/adarsh-sgh/lc-submit-queue",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://leetcode.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

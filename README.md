@@ -1,5 +1,7 @@
 # Submit Queue for LeetCode
 
+![LeetCode's "submitting too frequently" error vs. Submit Queue resubmitting automatically](store-assets/screenshot-problem.png)
+
 Chrome extension that catches LeetCode's "submitting too frequently" rejection, queues the submission and resends it automatically once the cooldown ends. LeetCode's own UI then shows the verdict as usual.
 
 A small panel in the bottom-right shows what's queued and a live countdown, with **Send now** and **Cancel**. Resubmitting the same problem while it's queued swaps in your latest code without restarting the countdown.
